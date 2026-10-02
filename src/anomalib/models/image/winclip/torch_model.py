@@ -240,11 +240,17 @@ class WinClipModel(DynamicBufferMixin, BufferListMixin, nn.Module):
 
             return hook
 
-        # register hook to get the intermediate tokens of the transformer
-        self.clip.visual.patch_dropout.register_forward_hook(get_feature_map("feature_map"))
+        # register hook to get the intermediate tokens of the transformer, for
+        # this call only: a hook left registered would pile up with every call,
+        # and its closure makes the module unpicklable (``torch.save`` fails
+        # with "Can't pickle local object").
+        handle = self.clip.visual.patch_dropout.register_forward_hook(get_feature_map("feature_map"))
 
         # get image and patch embeddings
-        image_embeddings, patch_embeddings = self.clip.encode_image(batch)
+        try:
+            image_embeddings, patch_embeddings = self.clip.encode_image(batch)
+        finally:
+            handle.remove()
 
         # get window embeddings
         feature_map = outputs["feature_map"]
