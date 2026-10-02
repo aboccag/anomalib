@@ -235,6 +235,20 @@ class TimmFeatureExtractor(nn.Module):
 
         self._features = {layer: torch.empty(0) for layer in self.layers}
 
+    def __setstate__(self, state: dict) -> None:
+        """Restore the module and re-apply the process-level timm patch.
+
+        ``_disable_pos_embed_antialiasing`` is a side effect of ``__init__``,
+        and unpickling (``torch.load`` of a whole module, e.g. the TORCH
+        export read by ``TorchInferencer``) does not run ``__init__``. Without
+        this, a fresh process resamples the ViT positional embedding *with*
+        antialias while the model was fitted (and its ONNX graph traced)
+        without it, so the reloaded model returns different scores.
+        """
+        super().__setstate__(state)
+        if self.__dict__.get("_uses_intermediates", False):
+            _disable_pos_embed_antialiasing()
+
     @staticmethod
     def _block_name_to_idx(layer: str | int) -> int:
         """Parse a transformer block layer name such as ``"blocks.2"`` into its index.
