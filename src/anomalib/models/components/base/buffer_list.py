@@ -119,11 +119,22 @@ class BufferListDescriptor:
         self.name = name
         self.length = length
 
+    def _length(self, instance: object) -> int:
+        """Return the list length registered on ``instance``.
+
+        The descriptor lives on the shared ``BufferListMixin`` class, so one
+        descriptor serves every instance: the length must come from the
+        instance, or the last module to register ``name`` would decide it for
+        all of them. Falls back to ``self.length`` for instances that predate
+        the per-instance record (e.g. modules pickled before it existed).
+        """
+        return vars(instance).get("_buffer_list_lengths", {}).get(self.name, self.length)
+
     def __get__(
         self,
         instance: object,
         object_type: type | None = None,
-    ) -> list[torch.Tensor]:
+    ) -> "list[torch.Tensor] | BufferListDescriptor":
         """Get the list of tensors.
 
         Retrieves the list of tensors stored as individual buffers with names
@@ -136,11 +147,14 @@ class BufferListDescriptor:
                 Type of the class. Defaults to ``None``.
 
         Returns:
-            list[torch.Tensor]:
-                List of tensor buffers.
+            list[torch.Tensor] | BufferListDescriptor:
+                List of tensor buffers, or the descriptor itself when accessed
+                on the class.
         """
         del object_type
-        return [getattr(instance, f"_{self.name}_{i}") for i in range(self.length)]
+        if instance is None:
+            return self
+        return [getattr(instance, f"_{self.name}_{i}") for i in range(self._length(instance))]
 
     def __set__(self, instance: object, values: list[torch.Tensor]) -> None:
         """Set the list of tensors.
