@@ -19,6 +19,7 @@ import torch
 
 from anomalib.models.components.feature_extractors import TimmFeatureExtractor
 from anomalib.models.image.general_ad.torch_model import ViTFeatureExtractor
+from anomalib.models.image.winclip.torch_model import WinClipModel
 
 _LOAD_AND_COMPARE = textwrap.dedent(
     """
@@ -26,9 +27,13 @@ _LOAD_AND_COMPARE = textwrap.dedent(
     import torch
 
     module = torch.load(sys.argv[1], weights_only=False)
-    inputs, kwargs, expected = torch.load(sys.argv[2])
+    inputs, kwargs, expected = torch.load(sys.argv[2], weights_only=False)
     with torch.no_grad():
         actual = module(inputs, **kwargs)
+    if hasattr(expected, "_asdict"):  # InferenceBatch
+        expected, actual = expected._asdict(), actual._asdict()
+        expected = {key: value for key, value in expected.items() if value is not None}
+        actual = {key: value for key, value in actual.items() if value is not None}
     if isinstance(expected, dict):
         assert expected.keys() == actual.keys(), (expected.keys(), actual.keys())
         pairs = [(expected[key], actual[key]) for key in expected]
@@ -91,3 +96,21 @@ def test_general_ad_vit_feature_extractor_survives_pickling(tmp_path: Path) -> N
 
     inputs = torch.rand(1, 3, 64, 64)
     _assert_fresh_process_reload_matches(extractor, inputs, tmp_path, output_attn=True)
+
+
+def test_winclip_survives_pickling(tmp_path: Path) -> None:
+    """WinCLIP must reload in a fresh process: no leftover hook, buffer lists restored.
+
+    ``encode_image`` used to leave a forward hook (a local closure) registered on
+    every call, which made ``torch.save`` fail; and the ``masks`` /
+    ``_visual_embeddings`` buffer-list accessors were installed by ``__init__``
+    only, so an unpickled model had no ``masks``. Few-shot, so the forward reads
+    both buffer lists. Downloads the CLIP weights, as the other WinCLIP tests do.
+    """
+    torch.manual_seed(0)
+    model = WinClipModel(class_name="item", reference_images=torch.rand(1, 3, 240, 240))
+    inputs = torch.rand(1, 3, 240, 240)
+    with torch.no_grad():
+        model.eval()(inputs)
+    assert not model.clip.visual.patch_dropout._forward_hooks  # noqa: SLF001
+    _assert_fresh_process_reload_matches(model, inputs, tmp_path)
