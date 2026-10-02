@@ -12,8 +12,8 @@ an image-level anomaly score.
 
 from __future__ import annotations
 
+import functools
 import math
-import types
 from typing import TYPE_CHECKING, Literal
 
 import timm
@@ -50,43 +50,50 @@ ATTENTION_REQUIRED_FAKE_FEATURE_TYPES = {
 }
 
 
-def _make_attn_forward_with_map(attn_module: nn.Module) -> types.MethodType:
-    """Create an instance-bound forward that captures the attention map.
+def _attn_forward_with_map(
+    attn_obj: nn.Module,
+    x: torch.Tensor,
+    attn_mask: torch.Tensor | None = None,
+    is_causal: bool = False,
+    **kwargs,
+) -> torch.Tensor:
+    """Run timm attention while exposing the attention map on the instance."""
+    del attn_mask, is_causal, kwargs
+    batch_size, num_tokens, channels = x.shape
+    qkv = attn_obj.qkv(x).reshape(
+        batch_size,
+        num_tokens,
+        3,
+        attn_obj.num_heads,
+        channels // attn_obj.num_heads,
+    )
+    qkv = qkv.permute(2, 0, 3, 1, 4)
+    q, k, v = qkv.unbind(0)
 
-    Returns a ``types.MethodType`` bound to *attn_module* so **only this
-    instance** is affected.  The shared timm ``Attention`` class is never
+    attn = (q @ k.transpose(-2, -1)) * attn_obj.scale
+    attn = attn.softmax(dim=-1)
+    attn = attn_obj.attn_drop(attn)
+    attn_obj.attn_map = attn
+
+    x = (attn @ v).transpose(1, 2).reshape(batch_size, num_tokens, channels)
+    return attn_obj.proj_drop(attn_obj.proj(x))
+
+
+def _make_attn_forward_with_map(attn_module: nn.Module) -> functools.partial:
+    """Create an instance-level forward that captures the attention map.
+
+    Returns a ``functools.partial`` of the module-level
+    ``_attn_forward_with_map`` bound to *attn_module*, so **only this
+    instance** is affected. The shared timm ``Attention`` class is never
     mutated, which avoids polluting other ViT instances in the same process.
+
+    A partial of a module-level function is picklable; a ``types.MethodType``
+    bound to a function defined in here is not: pickle stores it as
+    ``getattr(attn_module, "_forward")``, which does not exist after
+    unpickling, so a ``torch.save``-d GeneralAD model (e.g. the TORCH export
+    loaded by ``TorchInferencer``) could not be loaded.
     """
-
-    def _forward(
-        attn_obj: nn.Module,
-        x: torch.Tensor,
-        attn_mask: torch.Tensor | None = None,
-        is_causal: bool = False,
-        **kwargs,
-    ) -> torch.Tensor:
-        """Run timm attention while exposing the attention map on the instance."""
-        del attn_mask, is_causal, kwargs
-        batch_size, num_tokens, channels = x.shape
-        qkv = attn_obj.qkv(x).reshape(
-            batch_size,
-            num_tokens,
-            3,
-            attn_obj.num_heads,
-            channels // attn_obj.num_heads,
-        )
-        qkv = qkv.permute(2, 0, 3, 1, 4)
-        q, k, v = qkv.unbind(0)
-
-        attn = (q @ k.transpose(-2, -1)) * attn_obj.scale
-        attn = attn.softmax(dim=-1)
-        attn = attn_obj.attn_drop(attn)
-        attn_obj.attn_map = attn
-
-        x = (attn @ v).transpose(1, 2).reshape(batch_size, num_tokens, channels)
-        return attn_obj.proj_drop(attn_obj.proj(x))
-
-    return types.MethodType(_forward, attn_module)
+    return functools.partial(_attn_forward_with_map, attn_module)
 
 
 class ViTFeatureExtractor(nn.Module):
