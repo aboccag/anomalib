@@ -85,6 +85,21 @@ class BufferListMixin(nn.Module):
             self.register_buffer(f"_{name}_{i}", value, persistent=persistent, **kwargs)
 
         setattr(BufferListMixin, name, BufferListDescriptor(name, len(values)))
+        # Recorded on the instance so ``__setstate__`` can reinstall the accessor.
+        self.__dict__.setdefault("_buffer_list_lengths", {})[name] = len(values)
+
+    def __setstate__(self, state: dict) -> None:
+        """Restore the module and reinstall its buffer-list accessors.
+
+        ``register_buffer_list`` installs each accessor on the class, typically
+        from ``__init__``. Unpickling (``torch.load`` of a whole module, e.g.
+        the TORCH export read by ``TorchInferencer``) does not run ``__init__``,
+        so in a fresh process the buffers are restored but ``module.<name>``
+        does not exist.
+        """
+        super().__setstate__(state)
+        for name, length in self.__dict__.get("_buffer_list_lengths", {}).items():
+            setattr(BufferListMixin, name, BufferListDescriptor(name, length))
 
 
 class BufferListDescriptor:
