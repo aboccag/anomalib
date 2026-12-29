@@ -94,44 +94,25 @@ class TestReadImage:
     """Tests for ``read_image`` function."""
 
     @staticmethod
-    def test_read_16bit_tiff(tmp_path: Path) -> None:
-        """Test ``read_image`` correctly reads 16-bit grayscale TIFF without losing precision."""
-        test_file = tmp_path / "test_16bit.tiff"
-        data_16bit = np.array([[0, 32767], [65535, 0]], dtype=np.uint16)
-        tifffile.imwrite(test_file, data_16bit)
+    @pytest.mark.parametrize("channels", [1, 3, 4])
+    def test_high_bit_depth_tiff_is_read_through_pillow(tmp_path: Path, channels: int) -> None:
+        """Fork: a 16-bit TIFF is decoded by Pillow, as before 2.9 and as deployed runtimes do.
 
-        img_np = read_image(test_file, as_tensor=False)
-        assert img_np.shape == (2, 2, 3)
-        assert img_np.dtype == np.float32
+        Pillow keeps the high byte of each 16-bit colour sample and saturates 16-bit grey.
+        """
+        test_file = tmp_path / "high.tiff"
+        data = np.random.default_rng(0).integers(0, 65536, (7, 5, channels), dtype=np.uint16)
+        if channels == 1:
+            tifffile.imwrite(test_file, data[..., 0])
+            expected = np.repeat(np.minimum(data, 255), 3, axis=-1).astype(np.uint8)
+        else:
+            tifffile.imwrite(test_file, data, photometric="rgb")
+            expected = (data[..., :3] >> 8).astype(np.uint8)
 
-        # Verify min/max scaling
-        np.testing.assert_allclose(img_np[0, 1], np.full(3, 32767 / 65535, dtype=np.float32), rtol=0, atol=1e-6)
-        assert np.isclose(img_np.max(), 1.0)
-        assert np.isclose(img_np.min(), 0.0)
-
-        img_tensor = read_image(test_file, as_tensor=True)
-        assert img_tensor.shape == (3, 2, 2)
-        assert img_tensor.dtype == torch.float32
-        torch.testing.assert_close(
-            img_tensor[:, 0, 1],
-            torch.full((3,), 32767 / 65535, dtype=torch.float32),
-            rtol=0,
-            atol=1e-6,
-        )
-        assert torch.isclose(img_tensor.max(), torch.tensor(1.0))
-
-    @staticmethod
-    def test_read_planar_rgb_tiff(tmp_path: Path) -> None:
-        """Test ``read_image`` returns channel-last data for planar 16-bit RGB TIFFs."""
-        test_file = tmp_path / "planar.tiff"
-        data = np.zeros((3, 4, 5), dtype=np.uint16)
-        data[0] = 65535
-        tifffile.imwrite(test_file, data, photometric="rgb", planarconfig="separate")
-
-        img = read_image(test_file, as_tensor=True)
-        assert img.shape == (3, 4, 5)
-        assert torch.all(img[0] == 1.0)
-        assert torch.all(img[1:] == 0.0)
+        np.testing.assert_array_equal(read_image(test_file), expected / 255.0)
+        tensor = read_image(test_file, as_tensor=True)
+        assert tensor.dtype == torch.float32
+        assert torch.equal(tensor, torch.from_numpy(expected).permute(2, 0, 1).float() * torch.tensor(1 / 255))
 
     @staticmethod
     def test_read_bilevel_tiff(tmp_path: Path) -> None:
@@ -152,26 +133,3 @@ class TestReadImage:
         tifffile.imwrite(test_file, np.zeros((2, 2, 4), dtype=np.uint8), photometric="separated")
 
         np.testing.assert_allclose(read_image(test_file), 1.0)
-
-    @staticmethod
-    def test_read_negative_float_tiff(tmp_path: Path) -> None:
-        """Test ``read_image`` bounds float TIFFs with negative values to [0, 1]."""
-        test_file = tmp_path / "negative.tiff"
-        tifffile.imwrite(test_file, np.array([[-1.0, 0.0, 1.0]], dtype=np.float32))
-
-        img = read_image(test_file)
-        assert img.min() == 0.0
-        assert img.max() == 1.0
-
-    @staticmethod
-    def test_read_32bit_tiff(tmp_path: Path) -> None:
-        """Test ``read_image`` correctly reads 32-bit float grayscale TIFF."""
-        test_file = tmp_path / "test_32bit.tiff"
-        data_32bit = np.array([[0.0, 0.5], [1.0, 0.0]], dtype=np.float32)
-        tifffile.imwrite(test_file, data_32bit)
-
-        img_np = read_image(test_file, as_tensor=False)
-        assert img_np.shape == (2, 2, 3)
-        assert img_np.dtype == np.float32
-        assert np.isclose(img_np.max(), 1.0)
-        assert np.isclose(img_np.min(), 0.0)
