@@ -42,8 +42,11 @@ _LOAD_AND_COMPARE = textwrap.dedent(
     else:
         pairs = [(expected, actual)]
     for exp, act in pairs:
-        delta = (exp - act).abs().max().item()
-        assert torch.equal(exp, act), f"max abs delta {delta}"
+        # Two processes differ by the rounding of threaded CPU kernels (3e-8 seen); a lost state
+        # moves the output by 1e-2 or more.
+        assert exp.shape == act.shape and exp.dtype == act.dtype
+        delta = (exp.float() - act.float()).abs().max().item()
+        assert delta <= 1e-5, f"max abs delta {delta}"
     """,
 )
 
